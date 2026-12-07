@@ -90,6 +90,7 @@ async function validateImmutableManifestGap(
   github: PlatformReleaseGitHubClient,
 ): Promise<ValidatedRecovery> {
   validatePlatformReleasePlan(input.plan)
+  if (input.plan.mediaVerification) throw new Error('Media releases require their approved verification evidence to resume.')
   validatePlanAgainstConfig(input.plan, input.config)
   const content = validateReleaseContent(input.plan, input.content)
   const contentDigest = computeReleaseContentDigest(content)

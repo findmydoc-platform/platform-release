@@ -20,6 +20,7 @@ import {
 import { DEFAULT_PLATFORM_RELEASE_CONFIG_PATH, loadPlatformReleaseConfig } from './platform-release/config.js'
 import { HttpFounderOpsReleaseClient } from './platform-release/founder-ops.js'
 import { api, GhPlatformReleaseAnnouncementStore, GhPlatformReleaseClient } from './platform-release/github.js'
+import type { ProtectedMediaVerifier } from './platform-release/media-verification.js'
 import { readPlatformReleaseManifest, validateManifestAgainstConfig } from './platform-release/manifest.js'
 import {
   buildReleaseImportManifest,
@@ -35,6 +36,7 @@ import {
   validateReleaseImportPlan,
 } from './platform-release/import-release.js'
 import {
+  bindMediaVerification,
   createPlatformReleasePlan,
   readPlatformReleasePlan,
   writePlatformReleasePlan,
@@ -52,7 +54,14 @@ import type {
   FounderOpsReleaseClient,
 } from './platform-release/types.js'
 
-type PlanOptions = { configPath: string; contentTemplate?: string; json?: boolean; output?: string; version?: string }
+type PlanOptions = {
+  configPath: string
+  contentTemplate?: string
+  json?: boolean
+  mediaVerification?: string
+  output?: string
+  version?: string
+}
 type ContentOptions = { content: string; json?: boolean; plan: string }
 type ApplyOptions = {
   announce?: boolean
@@ -60,6 +69,7 @@ type ApplyOptions = {
   configPath: string
   confirmContentDigest: string
   confirmDigest: string
+  confirmMediaScopeDigest?: string
   confirmVersion: string
   content: string
   json?: boolean
@@ -117,6 +127,7 @@ type ImportIngestOptions = {
   json?: boolean
 }
 type CliRuntime = {
+  mediaVerification?: ProtectedMediaVerifier
   createFounderOpsClient: (config: PlatformReleaseConfig) => FounderOpsReleaseClient
   createSupabaseRunStore: () => SupabaseReleaseRunStore
   createAnnouncementStore: () => PlatformReleaseAnnouncementStore
@@ -240,15 +251,19 @@ export function createProgram(runtimeOverrides: Partial<CliRuntime> = {}): Comma
     .option('--config-path <path>', 'platform release configuration path', DEFAULT_PLATFORM_RELEASE_CONFIG_PATH)
     .option('--version <version>', 'explicit platform version for a manually decided release')
     .option('--output <path>', 'write the immutable JSON plan to this path')
+    .option('--media-verification <path>', 'bind a checked Preview media verification selection to the frozen plan')
     .option('--content-template <path>', 'write a structured release-content drafting template')
     .option('--json', 'emit JSON output')
     .action(async (options: PlanOptions) => {
       try {
         const config = await loadPlatformReleaseConfig(options.configPath)
-        const plan = await createPlatformReleasePlan(
+        const releasePlan = await createPlatformReleasePlan(
           { config, manualVersion: options.version },
           runtime.createGitHubClient(),
         )
+        const plan = options.mediaVerification
+          ? bindMediaVerification(releasePlan, JSON.parse(await readFile(options.mediaVerification, 'utf8')))
+          : releasePlan
         if (options.output) await writePlatformReleasePlan(options.output, plan)
         if (options.contentTemplate) {
           const contentPath = resolve(options.contentTemplate)
@@ -313,6 +328,7 @@ export function createProgram(runtimeOverrides: Partial<CliRuntime> = {}): Comma
     .requiredOption('--confirm-digest <digest>', 'must exactly match the frozen plan digest')
     .requiredOption('--confirm-content-digest <digest>', 'must exactly match the approved content digest')
     .requiredOption('--confirm-version <version>', 'must exactly match the planned version')
+    .option('--confirm-media-scope-digest <digest>', 'exact media scope confirmation for a media verification plan')
     .requiredOption('--apply', 'perform deployments and publication')
     .option(
       '--manifest-output <path>',
@@ -352,6 +368,7 @@ export function createProgram(runtimeOverrides: Partial<CliRuntime> = {}): Comma
             plan,
             content,
             confirmDigest: options.confirmDigest,
+            confirmMediaScopeDigest: options.confirmMediaScopeDigest,
             confirmContentDigest: options.confirmContentDigest,
             confirmVersion: options.confirmVersion,
             webhook: process.env.GOOGLE_CHAT_WEBHOOK_URL,
@@ -360,6 +377,7 @@ export function createProgram(runtimeOverrides: Partial<CliRuntime> = {}): Comma
           runtime.createGitHubClient(),
           runtime.createFounderOpsClient(config),
           runtime.createAnnouncementStore(),
+          { mediaVerification: runtime.mediaVerification },
         )
         writeJson(result, runtime.writeStdout)
       } catch (error) {

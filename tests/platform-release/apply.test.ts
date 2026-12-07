@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { applyPlatformRelease } from '../../src/platform-release/apply.js'
 import { computeReleaseContentDigest, renderRepositoryReleaseNotes } from '../../src/platform-release/content.js'
-import { computePlanDigest, platformDeploymentWorkflowTitle } from '../../src/platform-release/plan.js'
+import {
+  bindMediaVerification,
+  computePlanDigest,
+  platformDeploymentWorkflowTitle,
+} from '../../src/platform-release/plan.js'
 import { opsBinding, opsFixture } from './supabase-fixture.js'
 import type {
   FounderOpsReleaseClient,
@@ -595,5 +599,116 @@ describe('platform release apply', () => {
     expect(github.releases).toHaveLength(2)
     expect(github.manifests.every((manifest) => manifest === firstManifest)).toBe(true)
     expect(replay.calls).toBe(1)
+  })
+})
+
+describe('platform releases with a media verification scope', () => {
+  function mediaPlan() {
+    const frozenPlan = plan()
+    frozenPlan.repositories.website.targetSha = 'a'.repeat(40)
+    frozenPlan.repositories.dashboard.targetSha = 'b'.repeat(40)
+    frozenPlan.digest = computePlanDigest(frozenPlan)
+    const scope = {
+      schemaVersion: 1 as const,
+      checks: [{ slice: 'platformContentMedia' as const, previewEvidenceDigest: 'c'.repeat(64) }],
+      cleanup: [] as [],
+    }
+    const selected = bindMediaVerification(frozenPlan, {
+      previewWebsiteSha: frozenPlan.repositories.website.targetSha,
+      previewDashboardSha: frozenPlan.repositories.dashboard.targetSha,
+      scope,
+    })
+    return {
+      selected,
+      input: { ...applyInput(selected), confirmMediaScopeDigest: selected.mediaVerification!.scopeDigest },
+    }
+  }
+
+  it('preflights before dispatch and verifies successful deployments before publishing', async () => {
+    const { input } = mediaPlan()
+    const github = new ApplyGitHub()
+    await apply(input, github, new FounderOps(github.events), announcementStore, {
+      pollIntervalMs: 0,
+      timeoutMs: 100,
+      mediaVerification: {
+        environment: 'production',
+        run: async (stage) => {
+          const { phase, release } = stage
+          if (stage.phase === 'verify') {
+            expect(stage.workflows.website.conclusion).toBe('success')
+            expect(stage.workflows.dashboard.conclusion).toBe('success')
+          }
+          expect(release.planDigest).toBe(input.confirmDigest)
+          expect(release.contentDigest).toBe(input.confirmContentDigest)
+          github.events.push(`media:${phase}`)
+          return { status: 'verified', scopeDigest: input.confirmMediaScopeDigest }
+        },
+      },
+    })
+    expect(github.events.slice(0, 4)).toEqual([
+      'media:preflight',
+      'deploy:findmydoc-platform/clinic-dashboard',
+      'deploy:findmydoc-platform/website',
+      'media:verify',
+    ])
+    expect(github.events).toContain('publish:findmydoc-platform/website')
+  })
+
+  it('stops before dispatch when the protected media runner or approval is absent', async () => {
+    const { input } = mediaPlan()
+    const github = new ApplyGitHub()
+    await expect(apply(input, github, new FounderOps(github.events), announcementStore)).rejects.toThrow(
+      'protected production media verifier',
+    )
+    await expect(
+      apply({ ...input, confirmMediaScopeDigest: undefined }, github, new FounderOps(github.events), announcementStore),
+    ).rejects.toThrow('media scope confirmation')
+    expect(github.events).toEqual([])
+  })
+
+  it('rejects a scoped plan deliberately downgraded for an older runner', async () => {
+    const { selected, input } = mediaPlan()
+    const legacy = { ...selected, schemaVersion: 2 as const }
+    legacy.digest = computePlanDigest(legacy)
+    const github = new ApplyGitHub()
+    await expect(
+      apply(
+        { ...input, plan: legacy, confirmDigest: legacy.digest },
+        github,
+        new FounderOps(github.events),
+        announcementStore,
+      ),
+    ).rejects.toThrow('Unsupported platform release plan schema')
+    expect(github.events).toEqual([])
+  })
+
+  it('does not publish when checks are blocked after both deployments', async () => {
+    const { input } = mediaPlan()
+    const github = new ApplyGitHub()
+    await expect(
+      apply(input, github, new FounderOps(github.events), announcementStore, {
+        pollIntervalMs: 0,
+        timeoutMs: 100,
+        mediaVerification: {
+          environment: 'production',
+          run: async ({ phase }) => ({
+            status: phase === 'preflight' ? 'verified' : 'blocked',
+            scopeDigest: input.confirmMediaScopeDigest,
+          }),
+        },
+      }),
+    ).rejects.toThrow('media verification did not pass')
+    expect(github.dispatches).toHaveLength(2)
+    expect(github.releases).toHaveLength(0)
+    await apply(input, github, new FounderOps(github.events), announcementStore, {
+      pollIntervalMs: 0,
+      timeoutMs: 100,
+      mediaVerification: {
+        environment: 'production',
+        run: async () => ({ status: 'verified', scopeDigest: input.confirmMediaScopeDigest }),
+      },
+    })
+    expect(github.dispatches).toHaveLength(2)
+    expect(github.releases).toHaveLength(2)
   })
 })

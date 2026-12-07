@@ -1,3 +1,5 @@
+import type { MediaVerificationBinding } from './media-verification.js'
+
 export type PlatformRepositoryKey = 'dashboard' | 'website'
 
 export type PlatformReleaseRepositoryConfig = {
@@ -78,6 +80,7 @@ export type PlatformReleaseRepositoryPlan = {
 }
 
 export type PlatformReleasePlan = {
+  mediaVerification?: MediaVerificationBinding
   supabaseReconciliation?: SupabaseReleaseBinding
   breakingChanges: Array<{
     message: string
@@ -89,7 +92,7 @@ export type PlatformReleasePlan = {
   highestBump: ReleaseBump
   manualVersion: boolean
   repositories: Record<PlatformRepositoryKey, PlatformReleaseRepositoryPlan>
-  schemaVersion: 2
+  schemaVersion: 2 | 3
   version: string
   visualCandidates: ReleaseVisual[]
 }

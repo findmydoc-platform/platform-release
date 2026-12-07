@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { canonicalJson, sha256 } from './canonical.js'
+import { createMediaVerificationBinding, validateMediaVerificationBinding } from './media-verification.js'
 import { redactPrivateData } from './private-data.js'
 import { assertManualVersion, compareVersions, highestBump, nextVersion } from './semver.js'
 import { boundedVisualCandidates } from './visuals.js'
@@ -22,7 +23,11 @@ export function computePlanDigest(plan: Omit<PlatformReleasePlan, 'digest'> | Pl
 }
 
 export function validatePlatformReleasePlan(plan: PlatformReleasePlan): void {
-  if (plan.schemaVersion !== 2) throw new Error('Unsupported platform release plan schema.')
+  if (plan.schemaVersion === 3 && plan.mediaVerification && !plan.supabaseReconciliation) {
+    validateMediaVerificationBinding(plan.mediaVerification, plan)
+  } else if (plan.schemaVersion !== 2 || Object.hasOwn(plan, 'mediaVerification')) {
+    throw new Error('Unsupported platform release plan schema.')
+  }
   if (plan.supabaseReconciliation) validateSupabaseReleaseBinding(plan.supabaseReconciliation)
   for (const key of REPOSITORY_KEYS) {
     if (!plan.repositories[key]?.pullRequests.every((pullRequest) => Array.isArray(pullRequest.commitShas))) {
@@ -31,6 +36,15 @@ export function validatePlatformReleasePlan(plan: PlatformReleasePlan): void {
   }
   const expected = computePlanDigest(plan)
   if (plan.digest !== expected) throw new Error(`Platform release plan digest mismatch: expected ${expected}.`)
+}
+
+export function bindMediaVerification(plan: PlatformReleasePlan, selection: unknown): PlatformReleasePlan {
+  validatePlatformReleasePlan(plan)
+  if (plan.schemaVersion !== 2 || plan.supabaseReconciliation)
+    throw new Error('Media verification requires a new application release plan.')
+  const mediaVerification = createMediaVerificationBinding(selection, plan)
+  const frozen = { ...plan, schemaVersion: 3 as const, mediaVerification }
+  return { ...frozen, digest: computePlanDigest(frozen) }
 }
 
 export function validatePlanAgainstConfig(plan: PlatformReleasePlan, config: PlatformReleaseConfig): void {

@@ -42,6 +42,14 @@ on:
         description: Exact structured content digest required for apply mode
         required: false
         type: string
+      media_verification:
+        description: Optional checked Preview media verification selection JSON for plan mode
+        required: false
+        type: string
+      confirm_media_scope_digest:
+        description: Exact media scope confirmation for an approved media release plan
+        required: false
+        type: string
       recovery_confirmation:
         description: Exact recover JSON with manifest digest and confirmed legacy repository state
         required: false
@@ -128,6 +136,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           MANUAL_VERSION: ${{ inputs.manual_version }}
+          MEDIA_VERIFICATION: ${{ inputs.media_verification }}
         run: |
           set -euo pipefail
           args=(
@@ -139,6 +148,11 @@ jobs:
           if [[ -n "$MANUAL_VERSION" ]]; then
             [[ "$MANUAL_VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
             args+=(--version "$MANUAL_VERSION")
+          fi
+          if [[ -n "$MEDIA_VERIFICATION" ]]; then
+            mkdir -p artifacts/platform-release
+            printf '%s\n' "$MEDIA_VERIFICATION" > artifacts/platform-release/media-verification-selection.json
+            args+=(--media-verification artifacts/platform-release/media-verification-selection.json)
           fi
           pnpm platform-release "${args[@]}"
 
@@ -311,6 +325,7 @@ jobs:
         env:
           CONFIRM_DIGEST: ${{ inputs.confirm_digest }}
           CONFIRM_CONTENT_DIGEST: ${{ inputs.confirm_content_digest }}
+          CONFIRM_MEDIA_SCOPE_DIGEST: ${{ inputs.confirm_media_scope_digest }}
           CONFIRM_VERSION: ${{ inputs.confirm_version }}
           FOUNDEROPS_PLATFORM_RELEASE_TOKEN: ${{ secrets.FOUNDEROPS_PLATFORM_RELEASE_TOKEN }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
@@ -330,6 +345,9 @@ jobs:
             --apply
             --json
           )
+          if [[ -n "$CONFIRM_MEDIA_SCOPE_DIGEST" ]]; then
+            args+=(--confirm-media-scope-digest "$CONFIRM_MEDIA_SCOPE_DIGEST")
+          fi
           if [[ "$SEND_ANNOUNCEMENT" == "true" ]]; then
             args+=(--announce)
           fi

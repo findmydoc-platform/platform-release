@@ -1,3 +1,4 @@
+import { prepareMediaReleaseChecks, type ProtectedMediaVerifier } from './media-verification.js'
 import { announcePlatformReleaseOnce } from './announce.js'
 import { computeReleaseContentDigest, renderRepositoryReleaseNotes, validateReleaseContent } from './content.js'
 import { createPlatformReleaseManifestV3, serializeReleaseManifest } from './manifest.js'
@@ -120,6 +121,7 @@ export async function applyPlatformRelease(
     config: PlatformReleaseConfig
     confirmContentDigest: string
     confirmDigest: string
+    confirmMediaScopeDigest?: string
     confirmVersion: string
     content: PlatformReleaseContent
     onManifest?: (manifest: string) => Promise<void>
@@ -130,6 +132,7 @@ export async function applyPlatformRelease(
   founderOps: FounderOpsReleaseClient,
   announcementStore: PlatformReleaseAnnouncementStore,
   options: {
+    mediaVerification?: ProtectedMediaVerifier
     now?: () => Date
     pollIntervalMs?: number
     timeoutMs?: number
@@ -152,6 +155,12 @@ export async function applyPlatformRelease(
     throw new Error(`Content digest confirmation must exactly match ${contentDigest}.`)
   }
   if (input.announce && !input.webhook) throw new Error('GOOGLE_CHAT_WEBHOOK_URL is required with --announce.')
+  const mediaCheck = prepareMediaReleaseChecks(
+    input.plan,
+    contentDigest,
+    input.confirmMediaScopeDigest,
+    options.mediaVerification,
+  )
 
   for (const key of REPOSITORY_KEYS) {
     const repository = input.plan.repositories[key]
@@ -169,6 +178,8 @@ export async function applyPlatformRelease(
     hasPublishedComponent ||= existing?.draft === false
   }
 
+  await mediaCheck?.({ phase: 'preflight' })
+
   const workflowOptions = {
     allowDispatch: !hasPublishedComponent,
     pollIntervalMs: options.pollIntervalMs ?? 10_000,
@@ -180,6 +191,7 @@ export async function applyPlatformRelease(
     ),
   )
   const workflows = Object.fromEntries(workflowEntries) as PlatformReleaseApplyResult['workflows']
+  await mediaCheck?.({ phase: 'verify', workflows })
 
   const releaseEntries: Array<
     readonly [PlatformRepositoryKey, Awaited<ReturnType<PlatformReleaseGitHubClient['createDraftRelease']>>]
