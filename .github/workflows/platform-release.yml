@@ -150,9 +150,10 @@ jobs:
             args+=(--version "$MANUAL_VERSION")
           fi
           if [[ -n "$MEDIA_VERIFICATION" ]]; then
-            mkdir -p artifacts/platform-release
-            printf '%s\n' "$MEDIA_VERIFICATION" > artifacts/platform-release/media-verification-selection.json
-            args+=(--media-verification artifacts/platform-release/media-verification-selection.json)
+            selection_file="$(mktemp)"
+            trap 'rm -f -- "$selection_file"' EXIT
+            printf '%s\n' "$MEDIA_VERIFICATION" > "$selection_file"
+            args+=(--media-verification "$selection_file")
           fi
           pnpm platform-release "${args[@]}"
 
@@ -180,6 +181,7 @@ jobs:
         env:
           CONFIRM_DIGEST: ${{ inputs.confirm_digest }}
           CONFIRM_CONTENT_DIGEST: ${{ inputs.confirm_content_digest }}
+          CONFIRM_MEDIA_SCOPE_DIGEST: ${{ inputs.confirm_media_scope_digest }}
           CONFIRM_VERSION: ${{ inputs.confirm_version }}
           ARCHIVE_REF: ${{ inputs.archive_ref }}
           PLAN_RUN_ID: ${{ inputs.plan_run_id }}
@@ -195,6 +197,7 @@ jobs:
           fi
           [[ "$CONFIRM_DIGEST" =~ ^[0-9a-f]{64}$ ]]
           [[ "$CONFIRM_CONTENT_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          [[ -z "$CONFIRM_MEDIA_SCOPE_DIGEST" || "$CONFIRM_MEDIA_SCOPE_DIGEST" =~ ^[0-9a-f]{64}$ ]]
           [[ "$CONFIRM_VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
 
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
