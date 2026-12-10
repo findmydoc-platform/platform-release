@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { createProgram } from '../../src/cli.js'
+import { bindMediaVerification, computePlanDigest } from '../../src/platform-release/plan.js'
 import { verifyMediaPreviewCandidate } from '../../src/platform-release/media-preview.js'
+import type { PlatformReleasePlan } from '../../src/platform-release/types.js'
 
 const candidate = {
   schemaVersion: 1,
@@ -95,3 +97,72 @@ it('provides a read-only candidate check through the release CLI', async () => {
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+it.each([true, false])(
+  'accepts a frozen media release plan only when both Preview revisions match (%s)',
+  async (match) => {
+    const directory = await mkdtemp(join(tmpdir(), 'media-preview-plan-'))
+    const output: string[] = []
+    const previousExitCode = process.exitCode
+    try {
+      const candidatePath = join(directory, 'candidate.json')
+      const planPath = join(directory, 'plan.json')
+      const plannedWebsiteSha = match ? candidate.website.sha : 'd'.repeat(40)
+      const base = {
+        schemaVersion: 2,
+        repositories: {
+          website: { targetSha: plannedWebsiteSha, pullRequests: [] },
+          dashboard: { targetSha: candidate.dashboard.sha, pullRequests: [] },
+        },
+        version: 'v0.60.0',
+      } as PlatformReleasePlan
+      const plan = bindMediaVerification(
+        { ...base, digest: computePlanDigest(base) },
+        {
+          previewWebsiteSha: plannedWebsiteSha,
+          previewDashboardSha: candidate.dashboard.sha,
+          scope: {
+            schemaVersion: 1,
+            checks: [{ slice: 'platformContentMedia', previewEvidenceDigest: 'c'.repeat(64) }],
+            cleanup: [],
+          },
+        },
+      )
+      await writeFile(candidatePath, JSON.stringify(candidate))
+      await writeFile(planPath, JSON.stringify(plan))
+
+      await createProgram({
+        readMediaPreviewDeployment: async (host) => results[host as keyof typeof results],
+        writeStdout: (value) => output.push(value),
+      }).parseAsync([
+        'node',
+        'runner',
+        'verify-media-preview',
+        '--candidate',
+        candidatePath,
+        '--plan',
+        planPath,
+        '--json',
+      ])
+
+      const report = JSON.parse(output.join(''))
+      if (match) {
+        expect(report).toMatchObject({
+          status: 'verified',
+          planDigest: plan.digest,
+          mediaScopeDigest: plan.mediaVerification!.scopeDigest,
+        })
+        expect(process.exitCode).toBe(previousExitCode)
+      } else {
+        expect(report).toEqual({
+          status: 'failed',
+          error: { message: 'The active Preview pair does not match the frozen media release plan.' },
+        })
+        expect(process.exitCode).toBe(1)
+      }
+    } finally {
+      process.exitCode = previousExitCode
+      await rm(directory, { recursive: true, force: true })
+    }
+  },
+)
