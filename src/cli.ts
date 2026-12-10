@@ -20,6 +20,7 @@ import {
 import { DEFAULT_PLATFORM_RELEASE_CONFIG_PATH, loadPlatformReleaseConfig } from './platform-release/config.js'
 import { HttpFounderOpsReleaseClient } from './platform-release/founder-ops.js'
 import { api, GhPlatformReleaseAnnouncementStore, GhPlatformReleaseClient } from './platform-release/github.js'
+import { readVercelPreviewDeployment, verifyMediaPreviewCandidate } from './platform-release/media-preview.js'
 import type { ProtectedMediaVerifier } from './platform-release/media-verification.js'
 import { readPlatformReleaseManifest, validateManifestAgainstConfig } from './platform-release/manifest.js'
 import {
@@ -128,6 +129,7 @@ type ImportIngestOptions = {
 }
 type CliRuntime = {
   mediaVerification?: ProtectedMediaVerifier
+  readMediaPreviewDeployment: typeof readVercelPreviewDeployment
   createFounderOpsClient: (config: PlatformReleaseConfig) => FounderOpsReleaseClient
   createSupabaseRunStore: () => SupabaseReleaseRunStore
   createAnnouncementStore: () => PlatformReleaseAnnouncementStore
@@ -138,6 +140,7 @@ type CliRuntime = {
 }
 
 const defaultRuntime: CliRuntime = {
+  readMediaPreviewDeployment: readVercelPreviewDeployment,
   createFounderOpsClient: (config) => founderOpsClient(config),
   createSupabaseRunStore: () =>
     new GhSupabaseReleaseRunStore(
@@ -244,6 +247,24 @@ export function createProgram(runtimeOverrides: Partial<CliRuntime> = {}): Comma
     writeOut: runtime.writeStdout,
   })
   program.exitOverride()
+
+  program
+    .command('verify-media-preview')
+    .description('Verify the active Preview aliases still point to the exact media candidate builds')
+    .requiredOption('--candidate <path>', 'JSON with the tested Website and Dashboard deployment IDs and commit SHAs')
+    .option('--vercel-config <path>', 'Vercel CLI configuration directory for the authorized account')
+    .option('--json', 'emit JSON output')
+    .action(async (options: { candidate: string; json?: boolean; vercelConfig?: string }) => {
+      try {
+        const candidate = JSON.parse(await readFile(options.candidate, 'utf8')) as unknown
+        const result = await verifyMediaPreviewCandidate(candidate, (host) =>
+          runtime.readMediaPreviewDeployment(host, options.vercelConfig),
+        )
+        writeJson(result, runtime.writeStdout)
+      } catch (error) {
+        writeError(error, options.json, runtime)
+      }
+    })
 
   program
     .command('plan')

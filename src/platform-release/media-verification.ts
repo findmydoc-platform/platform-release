@@ -1,4 +1,4 @@
-import { sha256 } from './canonical.js'
+import { canonicalJson, sha256 } from './canonical.js'
 import type { PlatformReleaseApplyResult, PlatformReleasePlan } from './types.js'
 
 const slices = [
@@ -39,15 +39,15 @@ type ReleaseIdentity = {
 type VerificationStage =
   { phase: 'preflight' } | { phase: 'verify'; workflows: PlatformReleaseApplyResult['workflows'] }
 
+export type MediaVerificationRequest = VerificationStage & {
+  release: ReleaseIdentity
+  binding: MediaVerificationBinding
+}
+
 /** Supplied by the protected production release caller. Both phases are read-only. */
 export type ProtectedMediaVerifier = {
   environment: string
-  run(
-    input: VerificationStage & {
-      release: ReleaseIdentity
-      binding: MediaVerificationBinding
-    },
-  ): Promise<{ status: string; scopeDigest: string }>
+  run(input: MediaVerificationRequest): Promise<{ status: string; scopeDigest: string; requestDigest: string }>
 }
 
 function exactObject(value: unknown, keys: string[]): Record<string, unknown> {
@@ -141,8 +141,14 @@ export function prepareMediaReleaseChecks(
     dashboardSha: plan.repositories.dashboard.targetSha,
   }
   return async (stage: VerificationStage): Promise<void> => {
-    const result = await verifier.run({ ...stage, binding, release })
-    if (result.status !== 'verified' || result.scopeDigest !== binding.scopeDigest) {
+    const request = { ...stage, binding, release }
+    const requestDigest = sha256(canonicalJson(request))
+    const result = await verifier.run(request)
+    if (
+      result.status !== 'verified' ||
+      result.scopeDigest !== binding.scopeDigest ||
+      result.requestDigest !== requestDigest
+    ) {
       throw new Error(`The approved ${stage.phase} media verification did not pass.`)
     }
   }

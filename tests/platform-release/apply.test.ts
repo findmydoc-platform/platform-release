@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { applyPlatformRelease } from '../../src/platform-release/apply.js'
+import { canonicalJson, sha256 } from '../../src/platform-release/canonical.js'
 import { computeReleaseContentDigest, renderRepositoryReleaseNotes } from '../../src/platform-release/content.js'
+import type { MediaVerificationRequest } from '../../src/platform-release/media-verification.js'
 import {
   bindMediaVerification,
   computePlanDigest,
@@ -603,6 +605,10 @@ describe('platform release apply', () => {
 })
 
 describe('platform releases with a media verification scope', () => {
+  function mediaProof(request: MediaVerificationRequest, status = 'verified') {
+    return { status, scopeDigest: request.binding.scopeDigest, requestDigest: sha256(canonicalJson(request)) }
+  }
+
   function mediaPlan() {
     const frozenPlan = plan()
     frozenPlan.repositories.website.targetSha = 'a'.repeat(40)
@@ -641,7 +647,7 @@ describe('platform releases with a media verification scope', () => {
           expect(release.planDigest).toBe(input.confirmDigest)
           expect(release.contentDigest).toBe(input.confirmContentDigest)
           github.events.push(`media:${phase}`)
-          return { status: 'verified', scopeDigest: input.confirmMediaScopeDigest }
+          return mediaProof(stage)
         },
       },
     })
@@ -691,10 +697,7 @@ describe('platform releases with a media verification scope', () => {
         timeoutMs: 100,
         mediaVerification: {
           environment: 'production',
-          run: async ({ phase }) => ({
-            status: phase === 'preflight' ? 'verified' : 'blocked',
-            scopeDigest: input.confirmMediaScopeDigest,
-          }),
+          run: async (request) => mediaProof(request, request.phase === 'preflight' ? 'verified' : 'blocked'),
         },
       }),
     ).rejects.toThrow('media verification did not pass')
@@ -705,10 +708,28 @@ describe('platform releases with a media verification scope', () => {
       timeoutMs: 100,
       mediaVerification: {
         environment: 'production',
-        run: async () => ({ status: 'verified', scopeDigest: input.confirmMediaScopeDigest }),
+        run: async (request) => mediaProof(request),
       },
     })
     expect(github.dispatches).toHaveLength(2)
     expect(github.releases).toHaveLength(2)
+  })
+
+  it('does not accept an unrelated proof for the matching media scope', async () => {
+    const { input } = mediaPlan()
+    const github = new ApplyGitHub()
+    const staleProof = {
+      status: 'verified',
+      scopeDigest: input.confirmMediaScopeDigest,
+      requestDigest: 'f'.repeat(64),
+    }
+    await expect(
+      apply(input, github, new FounderOps(github.events), announcementStore, {
+        pollIntervalMs: 0,
+        timeoutMs: 100,
+        mediaVerification: { environment: 'production', run: async () => staleProof },
+      }),
+    ).rejects.toThrow('approved preflight media verification did not pass')
+    expect(github.events).toEqual([])
   })
 })
