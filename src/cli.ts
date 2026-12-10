@@ -20,7 +20,15 @@ import {
 import { DEFAULT_PLATFORM_RELEASE_CONFIG_PATH, loadPlatformReleaseConfig } from './platform-release/config.js'
 import { HttpFounderOpsReleaseClient } from './platform-release/founder-ops.js'
 import { api, GhPlatformReleaseAnnouncementStore, GhPlatformReleaseClient } from './platform-release/github.js'
-import { inspectMediaPreviewAliases, readVercelPreviewDeployment } from './platform-release/media-preview.js'
+import {
+  inspectMediaPreviewAliases,
+  mediaPreviewRunIds,
+  readVercelPreviewDeployment,
+} from './platform-release/media-preview.js'
+import {
+  nativeMediaPreviewGitHubSource,
+  type MediaPreviewGitHubSource,
+} from './platform-release/media-preview-github.js'
 import type { ProtectedMediaVerifier } from './platform-release/media-verification.js'
 import { readPlatformReleaseManifest, validateManifestAgainstConfig } from './platform-release/manifest.js'
 import {
@@ -129,6 +137,7 @@ type ImportIngestOptions = {
 }
 type CliRuntime = {
   mediaVerification?: ProtectedMediaVerifier
+  mediaPreviewGitHub: MediaPreviewGitHubSource
   readMediaPreviewDeployment: typeof readVercelPreviewDeployment
   createFounderOpsClient: (config: PlatformReleaseConfig) => FounderOpsReleaseClient
   createSupabaseRunStore: () => SupabaseReleaseRunStore
@@ -140,6 +149,7 @@ type CliRuntime = {
 }
 
 const defaultRuntime: CliRuntime = {
+  mediaPreviewGitHub: nativeMediaPreviewGitHubSource,
   readMediaPreviewDeployment: readVercelPreviewDeployment,
   createFounderOpsClient: (config) => founderOpsClient(config),
   createSupabaseRunStore: () =>
@@ -250,21 +260,34 @@ export function createProgram(runtimeOverrides: Partial<CliRuntime> = {}): Comma
 
   program
     .command('inspect-media-preview')
-    .description('Compare active Preview aliases with a candidate using Vercel deployment metadata')
+    .description('Inspect active Preview aliases and optionally cross-check both GitHub Actions receipts')
     .requiredOption('--candidate <path>', 'JSON with the expected Website and Dashboard deployment IDs and commit SHAs')
+    .option('--website-run <id>', 'successful Website main Preview GitHub Actions run ID')
+    .option('--dashboard-run <id>', 'successful Dashboard main Preview GitHub Actions run ID')
     .option('--vercel-config <path>', 'Vercel CLI configuration directory for the authorized account')
     .option('--json', 'emit JSON output')
-    .action(async (options: { candidate: string; json?: boolean; vercelConfig?: string }) => {
-      try {
-        const candidate = JSON.parse(await readFile(options.candidate, 'utf8')) as unknown
-        const result = await inspectMediaPreviewAliases(candidate, (host) =>
-          runtime.readMediaPreviewDeployment(host, options.vercelConfig),
-        )
-        writeJson(result, runtime.writeStdout)
-      } catch (error) {
-        writeError(error, options.json, runtime)
-      }
-    })
+    .action(
+      async (options: {
+        candidate: string
+        websiteRun?: string
+        dashboardRun?: string
+        json?: boolean
+        vercelConfig?: string
+      }) => {
+        try {
+          const runIds = mediaPreviewRunIds(options.websiteRun, options.dashboardRun)
+          const candidate = JSON.parse(await readFile(options.candidate, 'utf8')) as unknown
+          const result = await inspectMediaPreviewAliases(
+            candidate,
+            (host) => runtime.readMediaPreviewDeployment(host, options.vercelConfig),
+            runIds && { source: runtime.mediaPreviewGitHub, runIds },
+          )
+          writeJson(result, runtime.writeStdout)
+        } catch (error) {
+          writeError(error, options.json, runtime)
+        }
+      },
+    )
 
   program
     .command('plan')
