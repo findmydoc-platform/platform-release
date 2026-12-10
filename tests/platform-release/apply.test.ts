@@ -732,4 +732,22 @@ describe('platform releases with a media verification scope', () => {
     ).rejects.toThrow('approved preflight media verification did not pass')
     expect(github.events).toEqual([])
   })
+
+  it('does not publish when the preflight proof is replayed after deployment', async () => {
+    const { input } = mediaPlan()
+    const github = new ApplyGitHub()
+    let preflight: ReturnType<typeof mediaProof> | undefined
+    await expect(
+      apply(input, github, new FounderOps(github.events), announcementStore, {
+        pollIntervalMs: 0,
+        timeoutMs: 100,
+        mediaVerification: {
+          environment: 'production',
+          run: async (request) => (preflight ??= mediaProof(request)),
+        },
+      }),
+    ).rejects.toThrow('approved verify media verification did not pass')
+    expect(github.dispatches).toHaveLength(2)
+    expect(github.releases).toHaveLength(0)
+  })
 })
