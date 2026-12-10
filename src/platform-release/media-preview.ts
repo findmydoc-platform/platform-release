@@ -42,7 +42,7 @@ function deploymentIdentity(value: unknown): { deploymentId: string; sha: string
   return { deploymentId: deployment.deploymentId, sha: deployment.sha }
 }
 
-export async function verifyMediaPreviewCandidate(value: unknown, readDeployment: DeploymentReader) {
+export async function inspectMediaPreviewAliases(value: unknown, readDeployment: DeploymentReader) {
   const candidate = record(value)
   if (!candidate || candidate.schemaVersion !== 1 || Object.keys(candidate).length !== 3)
     throw new Error('Invalid media Preview candidate.')
@@ -53,26 +53,26 @@ export async function verifyMediaPreviewCandidate(value: unknown, readDeployment
   async function check(component: Component, expected: { deploymentId: string; sha: string }) {
     const target = preview[component]
     const deployment = record(await readDeployment(target.host))
-    const git = record(deployment?.meta)
+    const metadata = record(deployment?.meta)
     if (
       deployment?.id !== expected.deploymentId ||
       deployment.projectId !== target.projectId ||
       (deployment.target !== null && deployment.target !== 'preview') ||
       deployment.readyState !== 'READY' ||
-      git?.githubCommitOrg !== 'findmydoc-platform' ||
-      git.githubCommitRepo !== target.repository ||
-      git.githubCommitSha !== expected.sha
+      metadata?.githubCommitOrg !== 'findmydoc-platform' ||
+      metadata.githubCommitRepo !== target.repository ||
+      metadata.githubCommitSha !== expected.sha
     ) {
       throw new Error(`${target.label} Preview deployment does not match the candidate.`)
     }
     return { ...expected, host: target.host }
   }
 
-  const [verifiedWebsite, verifiedDashboard] = await Promise.all([
+  const [matchedWebsite, matchedDashboard] = await Promise.all([
     check('website', website),
     check('dashboard', dashboard),
   ])
-  return { status: 'verified', schemaVersion: 1, website: verifiedWebsite, dashboard: verifiedDashboard } as const
+  return { status: 'aliases-match', schemaVersion: 1, website: matchedWebsite, dashboard: matchedDashboard } as const
 }
 
 export async function readVercelPreviewDeployment(host: string, globalConfig?: string): Promise<unknown> {

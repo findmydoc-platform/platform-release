@@ -44,7 +44,11 @@ export type MediaVerificationRequest = VerificationStage & {
   binding: MediaVerificationBinding
 }
 
-/** Supplied by the protected production release caller. Both phases are read-only. */
+/**
+ * Supplied by the protected production caller. Both phases are read-only.
+ * The implementation authenticates and checks the freshness of its evidence.
+ * The request digest only correlates the result with this release and phase.
+ */
 export type ProtectedMediaVerifier = {
   environment: string
   run(input: MediaVerificationRequest): Promise<{ status: string; scopeDigest: string; requestDigest: string }>

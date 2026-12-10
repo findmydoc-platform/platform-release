@@ -20,7 +20,7 @@ import {
 import { DEFAULT_PLATFORM_RELEASE_CONFIG_PATH, loadPlatformReleaseConfig } from './platform-release/config.js'
 import { HttpFounderOpsReleaseClient } from './platform-release/founder-ops.js'
 import { api, GhPlatformReleaseAnnouncementStore, GhPlatformReleaseClient } from './platform-release/github.js'
-import { readVercelPreviewDeployment, verifyMediaPreviewCandidate } from './platform-release/media-preview.js'
+import { inspectMediaPreviewAliases, readVercelPreviewDeployment } from './platform-release/media-preview.js'
 import type { ProtectedMediaVerifier } from './platform-release/media-verification.js'
 import { readPlatformReleaseManifest, validateManifestAgainstConfig } from './platform-release/manifest.js'
 import {
@@ -249,28 +249,18 @@ export function createProgram(runtimeOverrides: Partial<CliRuntime> = {}): Comma
   program.exitOverride()
 
   program
-    .command('verify-media-preview')
-    .description('Verify the active Preview aliases still point to the exact media candidate builds')
-    .requiredOption('--candidate <path>', 'JSON with the tested Website and Dashboard deployment IDs and commit SHAs')
-    .option('--plan <path>', 'also check that the pair matches the frozen media release plan')
+    .command('inspect-media-preview')
+    .description('Compare active Preview aliases with a candidate using Vercel deployment metadata')
+    .requiredOption('--candidate <path>', 'JSON with the expected Website and Dashboard deployment IDs and commit SHAs')
     .option('--vercel-config <path>', 'Vercel CLI configuration directory for the authorized account')
     .option('--json', 'emit JSON output')
-    .action(async (options: { candidate: string; json?: boolean; plan?: string; vercelConfig?: string }) => {
+    .action(async (options: { candidate: string; json?: boolean; vercelConfig?: string }) => {
       try {
-        const plan = options.plan ? await readPlatformReleasePlan(options.plan) : undefined
-        if (plan && !plan.mediaVerification) throw new Error('The frozen plan does not include media verification.')
         const candidate = JSON.parse(await readFile(options.candidate, 'utf8')) as unknown
-        const result = await verifyMediaPreviewCandidate(candidate, (host) =>
+        const result = await inspectMediaPreviewAliases(candidate, (host) =>
           runtime.readMediaPreviewDeployment(host, options.vercelConfig),
         )
-        const binding = plan?.mediaVerification
-        if (plan && binding) {
-          if (result.website.sha !== binding.previewWebsiteSha || result.dashboard.sha !== binding.previewDashboardSha)
-            throw new Error('The active Preview pair does not match the frozen media release plan.')
-          writeJson({ ...result, planDigest: plan.digest, mediaScopeDigest: binding.scopeDigest }, runtime.writeStdout)
-        } else {
-          writeJson(result, runtime.writeStdout)
-        }
+        writeJson(result, runtime.writeStdout)
       } catch (error) {
         writeError(error, options.json, runtime)
       }

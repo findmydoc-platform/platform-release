@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { createProgram } from '../../src/cli.js'
 import { bindMediaVerification, computePlanDigest } from '../../src/platform-release/plan.js'
-import { verifyMediaPreviewCandidate } from '../../src/platform-release/media-preview.js'
+import { inspectMediaPreviewAliases } from '../../src/platform-release/media-preview.js'
 import type { PlatformReleasePlan } from '../../src/platform-release/types.js'
 
 const candidate = {
@@ -39,11 +39,11 @@ const results = {
   },
 }
 
-it('verifies the active immutable Preview pair without returning provider metadata', async () => {
+it('matches the active Preview aliases without returning provider metadata', async () => {
   const read = vi.fn(async (host: string) => results[host as keyof typeof results])
 
-  await expect(verifyMediaPreviewCandidate(candidate, read)).resolves.toEqual({
-    status: 'verified',
+  await expect(inspectMediaPreviewAliases(candidate, read)).resolves.toEqual({
+    status: 'aliases-match',
     schemaVersion: 1,
     website: { ...candidate.website, host: 'preview.findmydoc.eu' },
     dashboard: { ...candidate.dashboard, host: 'clinics.preview.findmydoc.eu' },
@@ -59,7 +59,7 @@ it.each([
   { meta: { ...results['preview.findmydoc.eu'].meta, githubCommitSha: 'c'.repeat(40) } },
 ])('rejects Website alias drift or incorrect deployment metadata (%j)', async (override) => {
   await expect(
-    verifyMediaPreviewCandidate(candidate, async (host) =>
+    inspectMediaPreviewAliases(candidate, async (host) =>
       host === 'preview.findmydoc.eu'
         ? { ...results['preview.findmydoc.eu'], ...override }
         : results['clinics.preview.findmydoc.eu'],
@@ -71,7 +71,7 @@ it('rejects invalid input without calling the deployment provider', async () => 
   const read = vi.fn()
 
   await expect(
-    verifyMediaPreviewCandidate({ ...candidate, website: { ...candidate.website, host: 'example.test' } }, read),
+    inspectMediaPreviewAliases({ ...candidate, website: { ...candidate.website, host: 'example.test' } }, read),
   ).rejects.toThrow('Invalid media Preview candidate.')
   expect(read).not.toHaveBeenCalled()
 })
@@ -87,9 +87,14 @@ it('provides a read-only candidate check through the release CLI', async () => {
     await createProgram({
       readMediaPreviewDeployment: read,
       writeStdout: (value) => output.push(value),
-    }).parseAsync(['node', 'runner', 'verify-media-preview', '--candidate', path, '--json'])
+    }).parseAsync(['node', 'runner', 'inspect-media-preview', '--candidate', path, '--json'])
 
-    expect(JSON.parse(output.join(''))).toMatchObject({ status: 'verified', website: candidate.website })
+    expect(JSON.parse(output.join(''))).toEqual({
+      status: 'aliases-match',
+      schemaVersion: 1,
+      website: { ...candidate.website, host: 'preview.findmydoc.eu' },
+      dashboard: { ...candidate.dashboard, host: 'clinics.preview.findmydoc.eu' },
+    })
     expect(read).toHaveBeenCalledTimes(2)
     expect(process.exitCode).toBe(previousExitCode)
   } finally {
@@ -98,71 +103,59 @@ it('provides a read-only candidate check through the release CLI', async () => {
   }
 })
 
-it.each([true, false])(
-  'accepts a frozen media release plan only when both Preview revisions match (%s)',
-  async (match) => {
-    const directory = await mkdtemp(join(tmpdir(), 'media-preview-plan-'))
-    const output: string[] = []
-    const previousExitCode = process.exitCode
-    try {
-      const candidatePath = join(directory, 'candidate.json')
-      const planPath = join(directory, 'plan.json')
-      const plannedWebsiteSha = match ? candidate.website.sha : 'd'.repeat(40)
-      const base = {
-        schemaVersion: 2,
-        repositories: {
-          website: { targetSha: plannedWebsiteSha, pullRequests: [] },
-          dashboard: { targetSha: candidate.dashboard.sha, pullRequests: [] },
+it('cannot use a rebuilt Preview at the same revision as release approval evidence', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'media-preview-plan-'))
+  const output: string[] = []
+  const previousExitCode = process.exitCode
+  try {
+    const candidatePath = join(directory, 'candidate.json')
+    const planPath = join(directory, 'plan.json')
+    const base = {
+      schemaVersion: 2,
+      repositories: {
+        website: { targetSha: candidate.website.sha, pullRequests: [] },
+        dashboard: { targetSha: candidate.dashboard.sha, pullRequests: [] },
+      },
+      version: 'v0.60.0',
+    } as PlatformReleasePlan
+    const plan = bindMediaVerification(
+      { ...base, digest: computePlanDigest(base) },
+      {
+        previewWebsiteSha: candidate.website.sha,
+        previewDashboardSha: candidate.dashboard.sha,
+        scope: {
+          schemaVersion: 1,
+          checks: [{ slice: 'platformContentMedia', previewEvidenceDigest: 'c'.repeat(64) }],
+          cleanup: [],
         },
-        version: 'v0.60.0',
-      } as PlatformReleasePlan
-      const plan = bindMediaVerification(
-        { ...base, digest: computePlanDigest(base) },
-        {
-          previewWebsiteSha: plannedWebsiteSha,
-          previewDashboardSha: candidate.dashboard.sha,
-          scope: {
-            schemaVersion: 1,
-            checks: [{ slice: 'platformContentMedia', previewEvidenceDigest: 'c'.repeat(64) }],
-            cleanup: [],
-          },
-        },
-      )
-      await writeFile(candidatePath, JSON.stringify(candidate))
-      await writeFile(planPath, JSON.stringify(plan))
+      },
+    )
+    const rebuiltWebsiteId = 'dpl_rebuiltWebsite'
+    await writeFile(
+      candidatePath,
+      JSON.stringify({ ...candidate, website: { ...candidate.website, deploymentId: rebuiltWebsiteId } }),
+    )
+    await writeFile(planPath, JSON.stringify(plan))
+    const read = vi.fn(async (host: string) =>
+      host === 'preview.findmydoc.eu'
+        ? { ...results['preview.findmydoc.eu'], id: rebuiltWebsiteId }
+        : results['clinics.preview.findmydoc.eu'],
+    )
 
-      await createProgram({
-        readMediaPreviewDeployment: async (host) => results[host as keyof typeof results],
+    const inspect = (command: string) =>
+      createProgram({
+        readMediaPreviewDeployment: read,
         writeStdout: (value) => output.push(value),
-      }).parseAsync([
-        'node',
-        'runner',
-        'verify-media-preview',
-        '--candidate',
-        candidatePath,
-        '--plan',
-        planPath,
-        '--json',
-      ])
+        writeStderr: () => undefined,
+      }).parseAsync(['node', 'runner', command, '--candidate', candidatePath, '--plan', planPath, '--json'])
 
-      const report = JSON.parse(output.join(''))
-      if (match) {
-        expect(report).toMatchObject({
-          status: 'verified',
-          planDigest: plan.digest,
-          mediaScopeDigest: plan.mediaVerification!.scopeDigest,
-        })
-        expect(process.exitCode).toBe(previousExitCode)
-      } else {
-        expect(report).toEqual({
-          status: 'failed',
-          error: { message: 'The active Preview pair does not match the frozen media release plan.' },
-        })
-        expect(process.exitCode).toBe(1)
-      }
-    } finally {
-      process.exitCode = previousExitCode
-      await rm(directory, { recursive: true, force: true })
-    }
-  },
-)
+    await expect(inspect('verify-media-preview')).rejects.toMatchObject({ code: 'commander.unknownCommand' })
+    await expect(inspect('inspect-media-preview')).rejects.toMatchObject({ code: 'commander.unknownOption' })
+
+    expect(read).not.toHaveBeenCalled()
+    expect(output).toEqual([])
+  } finally {
+    process.exitCode = previousExitCode
+    await rm(directory, { recursive: true, force: true })
+  }
+})
