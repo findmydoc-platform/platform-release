@@ -65,6 +65,49 @@ function trustedRun(value: unknown, target: PreviewTarget, repositoryName: strin
   return { attempt: run.run_attempt, headSha: run.head_sha, repositoryId: repository.id }
 }
 
+async function verifyMainHistory(
+  target: PreviewTarget,
+  repository: string,
+  runSha: string,
+  checkoutSha: string,
+  source: MediaPreviewGitHubSource,
+) {
+  // Only Dashboard checks out the latest main when a queued deployment starts.
+  if (!/^[0-9a-f]{40}$/.test(checkoutSha) || (runSha !== checkoutSha && target.repository !== 'clinic-dashboard')) {
+    throw new Error(`${target.label} Preview checkout does not match the workflow run.`)
+  }
+  const branch = record(await source.request(`repos/${repository}/git/ref/heads/main`))
+  const tip = record(branch?.object)
+  if (
+    branch?.ref !== 'refs/heads/main' ||
+    tip?.type !== 'commit' ||
+    typeof tip.sha !== 'string' ||
+    !/^[0-9a-f]{40}$/.test(tip.sha)
+  ) {
+    throw new Error(`${target.label} Preview main branch could not be resolved.`)
+  }
+
+  async function requireAncestor(sha: string, base: string) {
+    if (sha === base) return
+    const comparison = record(await source.request(`repos/${repository}/compare/${base}...${sha}?per_page=1`))
+    if (
+      comparison?.status !== 'behind' ||
+      comparison.ahead_by !== 0 ||
+      !positiveInteger(comparison.behind_by) ||
+      record(comparison.base_commit)?.sha !== base ||
+      record(comparison.merge_base_commit)?.sha !== sha
+    ) {
+      throw new Error(`${target.label} Preview commit ancestry could not be verified on main.`)
+    }
+  }
+
+  await requireAncestor(runSha, tip.sha)
+  if (checkoutSha !== runSha && checkoutSha !== tip.sha) {
+    await requireAncestor(checkoutSha, tip.sha)
+    await requireAncestor(runSha, checkoutSha)
+  }
+}
+
 export async function inspectMediaPreviewGitHubReceipt(
   target: PreviewTarget,
   expected: PreviewDeployment,
@@ -75,6 +118,7 @@ export async function inspectMediaPreviewGitHubReceipt(
   const repository = `findmydoc-platform/${target.repository}`
   const runPath = `repos/${repository}/actions/runs/${runId}`
   const run = trustedRun(await source.request(runPath), target, repository, runId)
+  await verifyMainHistory(target, repository, run.headSha, expected.sha, source)
   const name = `main-preview-deployment-v1-attempt-${run.attempt}`
   const listing = record(await source.request(`${runPath}/artifacts?name=${name}`))
   const artifacts = listing?.artifacts

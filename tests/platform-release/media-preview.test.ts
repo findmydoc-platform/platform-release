@@ -164,8 +164,34 @@ function previewReceipt(run: typeof websiteRun, component: 'website' | 'dashboar
   }
 }
 
+const dashboardTip = 'e'.repeat(40)
+const dashboardRepo = 'repos/findmydoc-platform/clinic-dashboard'
+const dashboardMain = `${dashboardRepo}/git/ref/heads/main`
+const checkoutComparison = `${dashboardRepo}/compare/${dashboardTip}...${candidate.dashboard.sha}?per_page=1`
+const runComparison = `${dashboardRepo}/compare/${dashboardTip}...${dashboardRun.head_sha}?per_page=1`
+const queuedRunComparison = `${dashboardRepo}/compare/${candidate.dashboard.sha}...${dashboardRun.head_sha}?per_page=1`
+
+function mainRef(sha: string) {
+  return { ref: 'refs/heads/main', object: { type: 'commit', sha } }
+}
+
+function ancestorComparison(tip: string, ancestor: string) {
+  return {
+    status: 'behind',
+    base_commit: { sha: tip },
+    merge_base_commit: { sha: ancestor },
+    ahead_by: 0,
+    behind_by: 1,
+  }
+}
+
 function gitHubPreviewFixture() {
   const paths = {
+    'repos/findmydoc-platform/website/git/ref/heads/main': mainRef(candidate.website.sha),
+    [dashboardMain]: mainRef(dashboardTip),
+    [checkoutComparison]: ancestorComparison(dashboardTip, candidate.dashboard.sha),
+    [runComparison]: { ...ancestorComparison(dashboardTip, dashboardRun.head_sha), behind_by: 2 },
+    [queuedRunComparison]: ancestorComparison(candidate.dashboard.sha, dashboardRun.head_sha),
     'repos/findmydoc-platform/website/actions/runs/11': websiteRun,
     'repos/findmydoc-platform/clinic-dashboard/actions/runs/22': dashboardRun,
     'repos/findmydoc-platform/website/actions/runs/11/artifacts?name=main-preview-deployment-v1-attempt-2': {
@@ -217,6 +243,51 @@ async function inspectWithCI(
     await rm(directory, { recursive: true, force: true })
   }
 }
+
+it.each([
+  { ...mainRef(dashboardTip), ref: 'refs/tags/main' },
+  { ...mainRef(dashboardTip), object: { type: 'tag', sha: dashboardTip } },
+  mainRef('main'),
+  null,
+])('fails closed without an exact main branch commit (%j)', async (ref) => {
+  const github = gitHubPreviewFixture()
+  github.paths[dashboardMain] = ref
+  await expect(inspectWithCI(github)).resolves.toMatchObject({
+    status: 'failed',
+    error: { message: 'Clinic Dashboard Preview main branch could not be resolved.' },
+  })
+})
+
+it.each([
+  [runComparison, { status: 'diverged' }],
+  [checkoutComparison, { status: 'ahead' }],
+  [checkoutComparison, { base_commit: { sha: 'f'.repeat(40) } }],
+  [runComparison, { merge_base_commit: { sha: candidate.dashboard.sha } }],
+  [checkoutComparison, { ahead_by: 1 }],
+  [runComparison, { behind_by: 0 }],
+  [queuedRunComparison, { status: 'ahead' }],
+] as const)('rejects unproven main ancestry for the run or checkout at %s (%j)', async (path, override) => {
+  const github = gitHubPreviewFixture()
+  Object.assign(github.paths[path] as object, override)
+  await expect(inspectWithCI(github)).resolves.toMatchObject({
+    status: 'failed',
+    error: { message: 'Clinic Dashboard Preview commit ancestry could not be verified on main.' },
+  })
+})
+
+it('requires the Website checkout to equal the triggering commit even if both are on main', async () => {
+  const github = gitHubPreviewFixture()
+  const run = { ...websiteRun, head_sha: 'f'.repeat(40) }
+  github.paths[websiteRunPath] = run
+  github.paths[websiteArtifactList] = { total_count: 1, artifacts: [artifact(run, 111)] }
+  github.paths[`repos/findmydoc-platform/website/compare/${candidate.website.sha}...${run.head_sha}?per_page=1`] =
+    ancestorComparison(candidate.website.sha, run.head_sha)
+
+  await expect(inspectWithCI(github)).resolves.toMatchObject({
+    status: 'failed',
+    error: { message: 'Website Preview checkout does not match the workflow run.' },
+  })
+})
 
 it('matches both immutable active Preview deployments to exact trusted workflow artifacts', async () => {
   await expect(inspectWithCI(gitHubPreviewFixture())).resolves.toEqual({
@@ -356,6 +427,8 @@ it('cannot use a rebuilt Preview at the same revision as release approval eviden
       {
         previewWebsiteSha: candidate.website.sha,
         previewDashboardSha: candidate.dashboard.sha,
+        previewWebsiteDeploymentId: candidate.website.deploymentId,
+        previewDashboardDeploymentId: candidate.dashboard.deploymentId,
         scope: {
           schemaVersion: 1,
           checks: [{ slice: 'platformContentMedia', previewEvidenceDigest: 'c'.repeat(64) }],

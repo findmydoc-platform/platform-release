@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { inspectMediaPreviewGitHubReceipt, type MediaPreviewGitHubSource } from './media-preview-github.js'
+import { isPreviewDeploymentId } from './media-verification.js'
 
 const execFileAsync = promisify(execFile)
 const preview = {
@@ -29,7 +30,6 @@ type DeploymentReader = (host: string) => Promise<unknown>
 type CandidateDeployment = { deploymentId: string; sha: string }
 type GitHubPreviewEvidence = { source: MediaPreviewGitHubSource; runIds: Record<Component, number> }
 const revisionPattern = /^[0-9a-f]{40}$/
-const idPattern = /^dpl_[A-Za-z0-9]+$/
 const githubRunIdPattern = /^[1-9][0-9]*$/
 const vercelDeploymentHostname = /^[a-z0-9][a-z0-9-]*\.vercel\.app$/
 
@@ -43,8 +43,7 @@ function deploymentIdentity(value: unknown): CandidateDeployment {
   if (
     !deployment ||
     Object.keys(deployment).length !== 2 ||
-    typeof deployment.deploymentId !== 'string' ||
-    !idPattern.test(deployment.deploymentId) ||
+    !isPreviewDeploymentId(deployment.deploymentId) ||
     typeof deployment.sha !== 'string' ||
     !revisionPattern.test(deployment.sha)
   ) {
