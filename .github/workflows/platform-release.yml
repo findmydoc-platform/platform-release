@@ -98,13 +98,7 @@ jobs:
           if ! jq -e '
             (.inputs.release_content // "") as $selection |
             $selection == "" or ($selection | fromjson |
-              type == "object" and keys == [
-                "previewDashboardDeploymentId", "previewDashboardSha",
-                "previewWebsiteDeploymentId", "previewWebsiteSha", "scope"
-              ] and
-              (.previewDashboardDeploymentId | test("\\Adpl_[A-Za-z0-9]+\\z")) and
-              (.previewWebsiteDeploymentId | test("\\Adpl_[A-Za-z0-9]+\\z")) and
-              .previewDashboardDeploymentId != .previewWebsiteDeploymentId and
+              type == "object" and keys == ["previewDashboardSha", "previewWebsiteSha", "scope"] and
               (.previewDashboardSha | test("\\A[0-9a-f]{40}\\z")) and
               (.previewWebsiteSha | test("\\A[0-9a-f]{40}\\z")) and
               (.scope | type == "object" and keys == ["checks", "cleanup", "schemaVersion"] and

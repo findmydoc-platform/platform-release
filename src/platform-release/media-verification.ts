@@ -13,10 +13,6 @@ type Slice = (typeof slices)[number]
 const digestPattern = /^[0-9a-f]{64}$/
 const revisionPattern = /^[0-9a-f]{40}$/
 
-export function isPreviewDeploymentId(value: unknown): value is string {
-  return typeof value === 'string' && /^dpl_[A-Za-z0-9]+$/.test(value)
-}
-
 export type MediaVerificationScope = {
   schemaVersion: 1
   checks: { slice: Slice; previewEvidenceDigest: string }[]
@@ -26,8 +22,6 @@ export type MediaVerificationScope = {
 type Selection = {
   previewWebsiteSha: string
   previewDashboardSha: string
-  previewWebsiteDeploymentId: string
-  previewDashboardDeploymentId: string
   scope: MediaVerificationScope
 }
 
@@ -74,13 +68,7 @@ function exactObject(value: unknown, keys: string[]): Record<string, unknown> {
 }
 
 function parseSelection(value: unknown, plan: PlatformReleasePlan, withDigest = false): MediaVerificationBinding {
-  const fields = [
-    'previewWebsiteSha',
-    'previewDashboardSha',
-    'previewWebsiteDeploymentId',
-    'previewDashboardDeploymentId',
-    'scope',
-  ]
+  const fields = ['previewWebsiteSha', 'previewDashboardSha', 'scope']
   const selection = exactObject(value, withDigest ? [...fields, 'scopeDigest'] : fields)
   const { previewWebsiteSha, previewDashboardSha } = selection
   if (
@@ -92,14 +80,6 @@ function parseSelection(value: unknown, plan: PlatformReleasePlan, withDigest = 
     previewDashboardSha !== plan.repositories.dashboard.targetSha
   ) {
     throw new Error('Media Preview revisions must exactly match the frozen Website and Dashboard revisions.')
-  }
-  const { previewWebsiteDeploymentId, previewDashboardDeploymentId } = selection
-  if (
-    !isPreviewDeploymentId(previewWebsiteDeploymentId) ||
-    !isPreviewDeploymentId(previewDashboardDeploymentId) ||
-    previewWebsiteDeploymentId === previewDashboardDeploymentId
-  ) {
-    throw new Error('Invalid media Preview deployment IDs.')
   }
   const { schemaVersion, checks, cleanup } = exactObject(selection.scope, ['schemaVersion', 'checks', 'cleanup'])
   if (
@@ -130,14 +110,7 @@ function parseSelection(value: unknown, plan: PlatformReleasePlan, withDigest = 
   const scopeDigest = sha256(JSON.stringify(scope))
   if (withDigest && selection.scopeDigest !== scopeDigest)
     throw new Error('Frozen media verification scope digest mismatch.')
-  return {
-    previewWebsiteSha,
-    previewDashboardSha,
-    previewWebsiteDeploymentId,
-    previewDashboardDeploymentId,
-    scope,
-    scopeDigest,
-  }
+  return { previewWebsiteSha, previewDashboardSha, scope, scopeDigest }
 }
 
 export function createMediaVerificationBinding(value: unknown, plan: PlatformReleasePlan) {

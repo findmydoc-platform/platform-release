@@ -609,7 +609,7 @@ describe('platform releases with a media verification scope', () => {
     return { status, scopeDigest: request.binding.scopeDigest, requestDigest: sha256(canonicalJson(request)) }
   }
 
-  function mediaPlan(deployments: Record<string, unknown> = {}) {
+  function mediaPlan() {
     const frozenPlan = plan()
     frozenPlan.repositories.website.targetSha = 'a'.repeat(40)
     frozenPlan.repositories.dashboard.targetSha = 'b'.repeat(40)
@@ -622,9 +622,6 @@ describe('platform releases with a media verification scope', () => {
     const selected = bindMediaVerification(frozenPlan, {
       previewWebsiteSha: frozenPlan.repositories.website.targetSha,
       previewDashboardSha: frozenPlan.repositories.dashboard.targetSha,
-      previewWebsiteDeploymentId: 'dpl_previewWebsite',
-      previewDashboardDeploymentId: 'dpl_previewDashboard',
-      ...deployments,
       scope,
     })
     return {
@@ -633,52 +630,7 @@ describe('platform releases with a media verification scope', () => {
     }
   }
 
-  it.each([
-    { previewWebsiteDeploymentId: undefined },
-    { previewDashboardDeploymentId: null },
-    { previewWebsiteDeploymentId: 'dpl_' },
-    { previewDashboardDeploymentId: 'dpl_bad/id' },
-    { previewWebsiteDeploymentId: 'dpl_previewDashboard' },
-  ])('requires two distinct valid Preview deployment IDs when planning (%j)', (deployments) => {
-    expect(() => mediaPlan(deployments)).toThrow('Invalid media Preview deployment IDs')
-  })
-
-  it.each(['previewWebsiteDeploymentId', 'previewDashboardDeploymentId'] as const)(
-    'rejects reused approval when only %s changes',
-    async (field) => {
-      const approved = mediaPlan()
-      const rebuilt = mediaPlan({ [field]: 'dpl_rebuilt' })
-      expect(rebuilt.input.confirmMediaScopeDigest).toBe(
-        '7c1324bc19459c1ff69919e881f0b8bfdb64ec25c4cc4c29ebdcafd54f2244da',
-      )
-      expect(rebuilt.input.confirmMediaScopeDigest).toBe(approved.input.confirmMediaScopeDigest)
-      expect(rebuilt.selected.digest).not.toBe(approved.selected.digest)
-
-      const github = new ApplyGitHub()
-      const founderOps = new FounderOps(github.events)
-      await expect(
-        apply({ ...approved.input, plan: rebuilt.selected }, github, founderOps, announcementStore),
-      ).rejects.toThrow('Digest confirmation must exactly match')
-
-      approved.selected.mediaVerification![field] = 'dpl_rebuilt'
-      await expect(apply(approved.input, github, founderOps, announcementStore)).rejects.toThrow('plan digest mismatch')
-      expect(github.events).toEqual([])
-    },
-  )
-
-  it('refuses a rehashed plan with a reused deployment ID before dispatch', async () => {
-    const { selected, input } = mediaPlan()
-    const binding = selected.mediaVerification!
-    binding.previewDashboardDeploymentId = binding.previewWebsiteDeploymentId
-    selected.digest = computePlanDigest(selected)
-    const github = new ApplyGitHub()
-    await expect(
-      apply({ ...input, confirmDigest: selected.digest }, github, new FounderOps(github.events), announcementStore),
-    ).rejects.toThrow('Invalid media Preview deployment IDs')
-    expect(github.events).toEqual([])
-  })
-
-  it('keeps the approved deployment pair across protected verification phases', async () => {
+  it('keeps the approved Preview revisions across protected verification phases', async () => {
     const { input } = mediaPlan()
     const github = new ApplyGitHub()
     await apply(input, github, new FounderOps(github.events), announcementStore, {
@@ -688,8 +640,8 @@ describe('platform releases with a media verification scope', () => {
         environment: 'production',
         run: async (request) => {
           const proof = mediaProof(request)
-          if (request.phase === 'preflight') request.binding.previewWebsiteDeploymentId = 'dpl_rebuilt'
-          else expect(request.binding.previewWebsiteDeploymentId).toBe('dpl_previewWebsite')
+          if (request.phase === 'preflight') request.binding.previewWebsiteSha = 'f'.repeat(40)
+          else expect(request.binding.previewWebsiteSha).toBe('a'.repeat(40))
           return proof
         },
       },
@@ -707,8 +659,9 @@ describe('platform releases with a media verification scope', () => {
         run: async (stage) => {
           const { phase, release } = stage
           expect(stage.binding).toMatchObject({
-            previewWebsiteDeploymentId: 'dpl_previewWebsite',
-            previewDashboardDeploymentId: 'dpl_previewDashboard',
+            previewWebsiteSha: 'a'.repeat(40),
+            previewDashboardSha: 'b'.repeat(40),
+            scopeDigest: '7c1324bc19459c1ff69919e881f0b8bfdb64ec25c4cc4c29ebdcafd54f2244da',
           })
           if (stage.phase === 'verify') {
             expect(stage.workflows.website.conclusion).toBe('success')
